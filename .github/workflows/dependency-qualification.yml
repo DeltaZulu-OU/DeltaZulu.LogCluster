@@ -1,0 +1,71 @@
+name: Dependency and miner qualification
+on:
+  push:
+    branches: [fix/miner-record-count-boundaries]
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  unit-tests:
+    name: ${{ matrix.os }} unit tests
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          # Use 'recursive' to fetch nested submodules, or 'true' for just the top-level ones
+          submodules: recursive
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Report restore environment
+        run: |
+          dotnet --info
+          dotnet nuget list source
+
+      - name: Restore packages
+        env:
+          NuGetPackageSourceCredentials_deltazulu-github: Username=${{ github.actor }};Password=${{ secrets.GITHUB_TOKEN }};ValidAuthenticationTypes=Basic
+        run: dotnet restore --locked-mode --verbosity normal
+
+      - name: Verify restore did not create or change lockfiles
+        shell: pwsh
+        run: |
+          $changes = git status --porcelain --untracked-files=all -- ':(glob)**/packages*.lock.json'
+          if ($changes) { $changes | Write-Output; throw 'Restore changed the committed dependency locks.' }
+
+      - name: Build
+        run: dotnet build --configuration Release --no-restore
+
+      - name: Test
+        run: dotnet test --configuration Release --no-build --logger "trx;LogFileName=test-results.trx" --results-directory TestResults
+
+      - name: Audit dependency graph
+        env:
+          NuGetPackageSourceCredentials_deltazulu-github: Username=${{ github.actor }};Password=${{ secrets.GITHUB_TOKEN }};ValidAuthenticationTypes=Basic
+        run: dotnet package list --vulnerable --include-transitive --no-restore
+
+      - name: List dependency updates
+        env:
+          NuGetPackageSourceCredentials_deltazulu-github: Username=${{ github.actor }};Password=${{ secrets.GITHUB_TOKEN }};ValidAuthenticationTypes=Basic
+        run: dotnet package list --outdated --include-transitive --no-restore
+
+      - name: Verify managed CLI execution
+        run: dotnet run --project src/DeltaZulu.LogCluster.Cli --configuration Release --no-build --no-restore -- --help
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: TestResults/**/*.trx
+          if-no-files-found: ignore
