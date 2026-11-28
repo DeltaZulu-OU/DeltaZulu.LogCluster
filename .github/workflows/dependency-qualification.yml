@@ -69,3 +69,50 @@ jobs:
           name: test-results-${{ matrix.os }}
           path: TestResults/**/*.trx
           if-no-files-found: ignore
+
+  native-cli:
+    needs: unit-tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rid: linux-x64
+          - os: windows-latest
+            rid: win-x64
+          - os: macos-latest
+            rid: osx-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Locked host-native restore and publish
+        shell: bash
+        env:
+          NuGetPackageSourceCredentials_deltazulu-github: Username=${{ github.actor }};Password=${{ secrets.GITHUB_TOKEN }};ValidAuthenticationTypes=Basic
+          RID: ${{ matrix.rid }}
+        run: |
+          set -euo pipefail
+          test "$(dotnet --version)" = 10.0.404
+          dotnet restore DeltaZulu.LogCluster.slnx --locked-mode
+          dotnet build DeltaZulu.LogCluster.slnx -c Release --no-restore
+          dotnet publish src/DeltaZulu.LogCluster.Cli/DeltaZulu.LogCluster.Cli.csproj -c Release -r "$RID" --self-contained true --no-restore -o artifacts/native
+          test -z "$(git status --porcelain --untracked-files=all -- ':(glob)**/packages*.lock.json')"
+          exe=artifacts/native/logcluster
+          if [ "$RID" = win-x64 ]; then exe="$exe.exe"; fi
+          test -f "$exe"
+          "$exe" --help
+          printf '%s\n' 'Interface Ethernet1 down at node edge-a' 'Interface Ethernet2 down at node edge-b' > fixture.log
+          dotnet run --project src/DeltaZulu.LogCluster.Cli -c Release --no-build --no-restore -- --min-support 2 < fixture.log > managed.txt
+          "$exe" --min-support 2 < fixture.log > native.txt
+          diff -u managed.txt native.txt
+          sha256sum "$exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-cli-${{ matrix.rid }}
+          path: artifacts/native/
+          if-no-files-found: error
