@@ -63,7 +63,7 @@ public sealed class LogClusterMiner
     /// <summary>
     /// Mines records supplied by a repeatable source function, using streaming when the input estimate exceeds the memory heuristic.
     /// </summary>
-    /// <param name="recordSource">A function that returns a fresh enumerable of input records for each mining pass.</param>
+    /// <param name="recordSource">A function that returns a fresh enumerable with the same initial records and order on each mining pass. Later appended records are excluded.</param>
     /// <param name="estimatedInputBytes">The estimated raw input size in bytes, or <see langword="null" /> when unknown.</param>
     /// <returns>The mining result containing ranked candidates and optional outlier information.</returns>
     public MiningResult Mine(Func<IEnumerable<LogRecord>> recordSource, long? estimatedInputBytes)
@@ -83,6 +83,9 @@ public sealed class LogClusterMiner
         }
 
         var (frequentWords, recordCount) = DiscoverFrequentWords(tokenizedPass());
+        // Bound subsequent passes to the first pass's observed prefix.
+        var unrestrictedPass = tokenizedPass;
+        tokenizedPass = () => unrestrictedPass().Take(recordCount);
         var candidates = GenerateCandidates(tokenizedPass(), frequentWords);
         var routes = new Dictionary<CandidateKey, EvidenceRoute>();
         MergeShiftedCandidates(candidates, routes);
@@ -146,7 +149,7 @@ public sealed class LogClusterMiner
                 candidate = new PatternCandidate(key, anchors);
                 candidates.Add(key, candidate);
             }
-            candidate.ObserveSupport(record.SequenceNumber);
+            candidate.ObserveSupport();
         }
         return candidates;
     }
@@ -171,11 +174,13 @@ public sealed class LogClusterMiner
     private static void MergeLowDiversityVariants(Dictionary<CandidateKey, PatternCandidate> candidates, Dictionary<CandidateKey, EvidenceRoute> routes, double threshold)
     {
         var alreadyEdgeMerged = new HashSet<PatternCandidate>(routes.Keys.Select(k => candidates[k]));
+        var mergeTargets = new HashSet<PatternCandidate>();
 
         var groups = new Dictionary<(int Position, CandidateKey Template), List<PatternCandidate>>();
         foreach (var candidate in candidates.Values.Distinct())
         {
-            if (candidate.AnchorCount == 0 || alreadyEdgeMerged.Contains(candidate) || candidates[candidate.Key] != candidate)
+            if (candidate.AnchorCount == 0 || alreadyEdgeMerged.Contains(candidate) ||
+                !candidates.TryGetValue(candidate.Key, out var current) || current != candidate)
             {
                 continue;
             }
@@ -194,7 +199,8 @@ public sealed class LogClusterMiner
         foreach (var group in groups.OrderBy(g => g.Key.Position).ThenBy(g => g.Key.Template.ToString(), StringComparer.Ordinal))
         {
             var position = group.Key.Position;
-            var live = group.Value.Where(c => candidates[c.Key] == c).Distinct().ToArray();
+            var live = group.Value.Where(c => !mergeTargets.Contains(c) &&
+                candidates.TryGetValue(c.Key, out var current) && current == c).Distinct().ToArray();
             if (live.Length < 2)
             {
                 continue;
@@ -212,6 +218,12 @@ public sealed class LogClusterMiner
             {
                 merged = new PatternCandidate(mergedKey, mergedAnchors);
             }
+            else if (merged.Key != mergedKey)
+            {
+                // A previous merge has already routed this key to a different
+                // anchor shape; absorbing here would make the evidence route invalid.
+                continue;
+            }
 
             foreach (var member in live)
             {
@@ -225,6 +237,7 @@ public sealed class LogClusterMiner
                 routes[member.Key] = new EvidenceRoute(Leading: 0, Trailing: 0, AbsorbedPositions: new HashSet<int> { position });
             }
             candidates[mergedKey] = merged;
+            mergeTargets.Add(merged);
         }
     }
 

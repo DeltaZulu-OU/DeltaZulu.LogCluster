@@ -7,7 +7,6 @@ internal sealed class PatternCandidate
     private readonly List<GapStatistics> _gaps = [];
     private readonly List<SeparatorStats> _separators = [];
     private readonly int[] anchors;
-    private long _lastSequence;
 
     public PatternCandidate(CandidateKey key, int[] anchors)
     {
@@ -78,7 +77,7 @@ internal sealed class PatternCandidate
         for (var i = 0; i < tokens.Length; i++)
         {
             var token = tokens[i];
-            if (frequentWords[token])
+            if ((uint)token < (uint)frequentWords.Length && frequentWords[token])
             {
                 var position = anchorsSeen;
                 anchorsSeen++;
@@ -105,16 +104,7 @@ internal sealed class PatternCandidate
         _separators[gapIndex].Observe(trailingSeparator);
     }
 
-    public void ObserveSupport(long sequenceNumber)
-    {
-        if (_lastSequence == sequenceNumber)
-        {
-            return;
-        }
-
-        _lastSequence = sequenceNumber;
-        Support++;
-    }
+    public void ObserveSupport() => Support++;
 
     /// <summary>
     /// Anchors dropped from either edge of a positionally-shifted variant that was merged into
